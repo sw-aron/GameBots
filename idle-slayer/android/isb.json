@@ -1,0 +1,23 @@
+{
+  "android": "emulator-5554",
+  "bonusHandoff": false,
+  "buyEquipment": true,
+  "buyEquipmentWhenNew": false,
+  "buyUpgrades": true,
+  "chaseBoxes": true,
+  "giantPriority": true,
+  "giantTapMs": 150,
+  "questHold": [
+    "cobra",
+    "scorpion"
+  ],
+  "questMode": true,
+  "rageMode": true,
+  "sendMinions": true,
+  "shopEveryMinutes": 5,
+  "spam": true,
+  "spamGapMs": 75,
+  "spamHoldMs": 40,
+  "spamOnly": true,
+  "sprint": true
+}

@@ -1,0 +1,17 @@
+{
+  "buyEquipment": true,
+  "buyUpgrades": true,
+  "chaseBoxes": true,
+  "giantPriority": true,
+  "shopEveryMinutes": 5,
+  "spamBurstSec": 0.35,
+  "spamGapMs": 200,
+  "spamHoldMs": 40,
+  "spamJitterPx": 0,
+  "spamMinCycleSec": 0,
+  "spamMinPresses": 4,
+  "spamOnly": true,
+  "spamTaps": 4,
+  "sprint": true,
+  "wda": "http://127.0.0.1:8100"
+}

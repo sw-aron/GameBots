@@ -1,0 +1,22 @@
+# built
+/isb
+/isbpanel
+/build/
+# this machine's settings
+/wda.env
+# runtime state
+*.log
+*.pid
+*.out
+*.bin
+status.json
+PAUSED
+ANDROID_MODE
+jumps.json
+learned.json
+bonus-jumps.json
+tps.csv
+shots/
+maps/
+/android/*
+!/android/isb.json

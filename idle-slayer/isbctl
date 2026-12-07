@@ -1,0 +1,95 @@
+#!/bin/zsh
+# isbctl — control the Idle Slayer bot.
+#
+#   ./isbctl start     build if needed, then launch detached
+#   ./isbctl stop      kill the bot
+#   ./isbctl pause     stop tapping (bot keeps running)
+#   ./isbctl resume    start tapping again
+#   ./isbctl status    show state, jumps, sprints, speed
+#   ./isbctl log       follow the live log
+#   ./isbctl restart   stop + start
+#   ./isbctl freezes   when the mirror froze, with iPhone Mirroring's log around each
+#   ./isbctl calibrate measure the jump for each hold length (game in front, no menu over the left side)
+#   ./isbctl ipad on|off   play on the iPad (WebDriverAgent) or through iPhone Mirroring; restarts the bot
+#   ./isbctl wda [start|stop|restart]   WebDriverAgent for the iPad (log: wda.log)
+
+ROOT="${0:A:h}"
+export ISB_ROOT="$ROOT"
+BIN="$ROOT/isb"
+PIDFILE="$ROOT/isb.pid"
+LOG="$ROOT/isb.log"
+
+ipad() { grep -q '"wda"' "$ROOT/isb.json" 2>/dev/null; }
+wda_running() { pgrep -f "slayer/wda.sh" >/dev/null || curl -s -m 2 http://127.0.0.1:8100/status >/dev/null; }
+wda_start() {
+  if wda_running; then echo "WebDriverAgent already running"; return 0; fi
+  # caffeinate keeps the Mac from idle-sleeping while the iPad plays
+  nohup caffeinate -is "$ROOT/wda.sh" >> "$ROOT/wda.log" 2>&1 &
+  echo "WebDriverAgent starting over USB (log: $ROOT/wda.log)"
+}
+wda_stop() { pkill -f "slayer/wda.sh"; pkill -f "xcodebuild test-without-building"; pkill -x iproxy; return 0; }
+setkey() {   # setkey <key> <json value or "null" to remove>
+  python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); v=json.loads(sys.argv[3])
+if v is None: c.pop(sys.argv[2], None)
+else: c[sys.argv[2]] = v
+json.dump(c, open(p, "w"), indent=2, sort_keys=True)' "$ROOT/isb.json" "$1" "$2"
+}
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+build() {
+  if [ ! -x "$BIN" ] || [ "$ROOT/isb.swift" -nt "$BIN" ]; then
+    echo "building isb…"; swiftc -O "$ROOT/isb.swift" -o "$BIN" || exit 1
+  fi
+}
+
+case "$1" in
+  start)
+    if running; then echo "already running (pid $(cat "$PIDFILE"))"; exit 0; fi
+    build
+    ipad && wda_start
+    nohup "$BIN" run >> "$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    sleep 1
+    if running; then
+      echo "started (pid $(cat "$PIDFILE")); log: $LOG"
+      ipad && echo "playing on the iPad" || echo "it taps through iPhone Mirroring (borrowing focus per tap)"
+      [ -f "$ROOT/PAUSED" ] && echo "NOTE: paused — run './isbctl resume' to start playing"; true
+    else
+      echo "failed to start:"; tail -5 "$LOG"; exit 1
+    fi ;;
+  stop)
+    if running; then kill "$(cat "$PIDFILE")"; rm -f "$PIDFILE"; echo "stopped"
+    else echo "not running"; rm -f "$PIDFILE"; fi ;;
+  restart) "$0" stop; sleep 1; "$0" start ;;
+  pause)  build; "$BIN" pause ;;
+  resume) build; "$BIN" resume ;;
+  status)
+    if running; then echo "process: RUNNING (pid $(cat "$PIDFILE"))"; else echo "process: not running"; fi
+    [ -f "$ROOT/status.json" ] && cat "$ROOT/status.json" && echo
+    [ -f "$ROOT/PAUSED" ] && echo "paused"; true ;;
+  log) tail -f "$LOG" ;;
+  ipad)
+    case "$2" in
+      on)  setkey wda '"http://127.0.0.1:8100"'; echo "iPad: on"; wda_start ;;
+      off) setkey wda null; echo "iPad: off (iPhone Mirroring)" ;;
+      *)   ipad && echo "iPad: on" || echo "iPad: off"; exit 0 ;;
+    esac
+    if running; then "$0" stop; sleep 1; "$0" start; fi ;;
+  wda)
+    case "$2" in
+      start)   wda_start ;;
+      stop)    wda_stop; echo "WebDriverAgent stopped" ;;
+      restart) wda_stop; sleep 2; wda_start ;;
+      *) wda_running && echo "WebDriverAgent: running" || echo "WebDriverAgent: not running ('./isbctl wda start')"
+         tail -2 "$ROOT/wda.log" 2>/dev/null ;;
+    esac ;;
+  calibrate) build; "$BIN" calibrate 30 100 200 300 450 650 ;;
+  freezes)
+    # each time the bot saw the mirror freeze, and what iPhone Mirroring logged around it
+    grep "MIRROR FROZEN\|moving again" "$LOG" | tail -20
+    for t in $(grep "MIRROR FROZEN" "$LOG" | tail -5 | sed -E 's/.*since ([0-9:]+).*/\1/'); do
+      echo "--- iPhone Mirroring around $t"
+      /usr/bin/log show --style compact --start "$(date +%Y-%m-%d) $t" --end "$(date -j -v+8S -f %T "$t" +%Y-%m-%d\ %T)" \
+        --predicate 'process == "iPhone Mirroring"' 2>/dev/null | cut -c1-200 | head -12
+    done ;;
+  *) echo "usage: isbctl {start|stop|restart|pause|resume|status|log|calibrate|freezes|ipad [on|off]|wda [start|stop|restart]}"; exit 2 ;;
+esac
