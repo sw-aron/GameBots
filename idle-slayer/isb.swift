@@ -2040,6 +2040,8 @@ final class Brain {
     var boxHits = 0, boxMisses = 0, boxLogT = 0.0
     let headUp = 0.13          // the plume's height over the feet (fraction of the screen height)
 
+    var feetSeen: [Double] = []              // the feet's height over the floor, the last 300 readings
+    var landWaitSince = 0.0, landWaitT = -9.0
     struct BoxDecision { var holdMs: Double?; var why: String }
     func androidBox(_ im: Img, _ g: Geo, t: Double, onFloor: Bool, tapFree: Bool) -> BoxDecision? {
         let W = Double(g.w), H = Double(g.h)
@@ -2132,7 +2134,14 @@ final class Brain {
         let headX1 = 0.1165 * W
         let parked = overNow && cx <= headX1 && abs(vx) < 80 && abs(vy) < 80 && n >= 2
         if parked {
-            guard onFloor else { return BoxDecision(holdMs: nil, why: "hold: box due, waiting to land") }
+            // (no hop lasts a second without taps: after that it has landed, whatever the feet read)
+            var landed = onFloor
+            if !landed {
+                if t - landWaitT > 0.6 { landWaitSince = t }
+                landWaitT = t
+                landed = t - landWaitSince > 1
+                if !landed { return BoxDecision(holdMs: nil, why: "hold: box due, waiting to land") }
+            }
             // A box parked near the top of the reach is met only by a clean max jump: (1) once it has
             // settled (the first max jump at every such box went while it still drifted, -80,-6 / -52,0 /
             // -5,56 px/s, and missed), (2) from a standing start: 0.15 s on the floor, not the tail of a
@@ -2144,7 +2153,7 @@ final class Brain {
             if high && (abs(vx) > 25 || abs(vy) > 25 || n < 3) {
                 return BoxDecision(holdMs: nil, why: String(format: "hold: high box settling, v (%.0f,%.0f)", vx, vy))
             }
-            if high && t - (floorSince ?? t) < 0.15 {
+            if high && onFloor && t - (floorSince ?? t) < 0.15 {
                 return BoxDecision(holdMs: nil, why: "hold: high box, standing still before the max jump")
             }
             airborneUntil = t + hi.air; lastJumpT = t; jumps += 1; boxNearUntil = t + hi.air + 0.5
@@ -2335,7 +2344,15 @@ final class Brain {
         pal.update(sc.seen, cfg)
         let floorPx = g.py(cfg.floorY), front = g.px(cfg.playerX1), mid = g.px((cfg.playerX0 + cfg.playerX1) / 2)
         let feet = feetY(im, g, cfg)
-        let onFloor = feet < 0 || Double(floorPx - feet) / Double(g.h) < ONFLOOR
+        // (the feet are read by their warm colour: a character with dark boots reads at its coat's hem, 0.062-0.071 up on
+        // the floor, so it never counted as landed and no box was jumped at, 09:48-10:13 12-07. The limit goes by where
+        // the lowest readings of the last ~20 s sit, a little above them)
+        var floorLimit = ONFLOOR
+        if ANDROID != nil {
+            if feet >= 0 { feetSeen.append(Double(floorPx - feet) / Double(g.h)); if feetSeen.count > 300 { feetSeen.removeFirst() } }
+            if feetSeen.count >= 30 { floorLimit = min(0.08, max(ONFLOOR, feetSeen.sorted()[feetSeen.count * 15 / 100] + 0.015)) }
+        }
+        let onFloor = feet < 0 || Double(floorPx - feet) / Double(g.h) < floorLimit
         floorSince = onFloor ? (floorSince ?? t) : nil
         watchKills(im, g, sc, t: t, onFloor: onFloor)
         let learning = t < learningUntil
@@ -5469,6 +5486,7 @@ func run() {
     // without (11-24). Both follow a stage's first section until pickStage tells which it is.
     let stageTimelines: [(name: String, tl: StageTimeline)] = [("pink orbs", timeline), ("no pink orbs", StageTimeline(path: "\(ROOT)/maps/plain/bonus.timeline.json"))].compactMap { e in e.1.map { (e.0, $0) } }
     var stagePick: Int? = nil
+    var popupSince: Date? = nil, popupYours = false, userPanelAt = Date.distantPast
     var rewardBoxSeen = Date.distantPast, rewardBoxSince = Date.distantPast, rewardJumpAt = Date.distantPast, rewardJumps = 0
     func resetStages() { stagePick = nil; for e in stageTimelines { e.tl.reset().forEach { log((stageTimelines.count > 1 ? "[\(e.name)] " : "") + $0) } } }
     // the old map player is only a fallback for sections without a track of the user's run: with tracks
@@ -5715,16 +5733,16 @@ func run() {
             continue
         }
         // the Ascension panel (any tab: one has the Ascend button): never tap anything else while it's up.
-        // Closed with its X when the bot opened it, or after 3 minutes (you may be looking at it yourself).
+        // Closed with its X only when the bot left it open; the user's stays (the user, 12-07).
         if ANDROID != nil && (ascensionPanelOpen(im) || leftBar) {
             if ascensionSince == nil { ascensionSince = Date() }
             let mine = Date().timeIntervalSince(minionPanelOpenedAt) < 120
-            if mine || (ascensionPanelOpen(im) && Date().timeIntervalSince(ascensionSince!) > 180) {
-                log("Ascension panel open\(mine ? " (from a minions round)" : " for 3 minutes"): closing it with its X"); snapEvent(im, "ascension-panel-open")
+            if mine {
+                log("Ascension panel open (left by a minions round): closing it with its X"); snapEvent(im, "ascension-panel-open")
                 press(w, geo, imgW: im.w, MINION_CLOSE); ascensionSince = nil; usleep(900_000); continue
             }
             userLeftPanel = true          // the user's: play on beside it (below)
-        } else { ascensionSince = nil }
+        } else { ascensionSince = nil; minionPanelOpenedAt = .distantPast }   // (seen closed: the next one open is the user's)
         // the shop open outside a shop round. Never tap anywhere else while it's open: its "more" tab
         // has paid buttons and outside links. The bot's (it showed up within 3 s of a bot touch on the
         // bag button or the shop's bar: a stray tap, or a round cut short) is closed; the user's is
@@ -5748,6 +5766,7 @@ func run() {
         // when there's no room); no popup closing, top-bonus taps or shop/minion/quest rounds meanwhile
         if TOUCH && !userLeftPanel && panelOpen(im, geo, cfg) { userLeftPanel = true }
         if userLeftPanel || userShop {
+            userPanelAt = Date()
             let what = userLeftPanel && userShop ? "a menu and the shop" : userShop ? "the shop" : "a menu"
             guard let p = freePlayTap(im, geo, cfg, left: userLeftPanel, right: userShop), popupClose(im, geo, cfg) == nil else {
                 setState("\(what) open (yours): no room to tap, waiting"); usleep(500_000); continue
@@ -5890,6 +5909,11 @@ func run() {
             usleep(100_000); continue
         }
         if !userPanelOpen, let c = popupClose(im, geo, cfg) {
+            // a popup out of the user's own menu ("Prestige ...: are you sure?") is the user's: hands off (2 minutes at
+            // most); any other has to hold still 0.6 s first (a menu sliding in looked like one for a frame, 10:15 12-07)
+            if popupSince == nil { popupSince = Date(); popupYours = Date().timeIntervalSince(userPanelAt) < 3 }
+            if popupYours && Date().timeIntervalSince(popupSince!) < 120 { setState("a popup in your menu: waiting"); usleep(200_000); continue }
+            if Date().timeIntervalSince(popupSince!) < 0.6 { usleep(60_000); continue }
             log("popup over the game: closing it"); snapEvent(im, "popup"); setState("closing a popup")
             popupTries += 1
             if ANDROID != nil {
@@ -5899,7 +5923,7 @@ func run() {
             } else { tap(w, cfg, geo, imgW: im.w, holdMs: 60, at: c); tapQueue.sync {} }
             usleep(800_000); continue
         }
-        popupTries = 0
+        popupTries = 0; popupSince = nil; popupYours = false
         // (a frame of normal play every 45 s, to spot the new bonuses that show up at the top of the
         // screen since the user's no-ads purchase, 17:40; shots/events/*-watch.png)
         if ANDROID != nil && Date().timeIntervalSince(lastWatchSnap) > 45 { snapEvent(im, "watch"); lastWatchSnap = Date() }
