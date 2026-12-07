@@ -200,7 +200,6 @@ final class PanelView: NSView {
     let upgradeBox = NSButton(checkboxWithTitle: "Auto-upgrade", target: nil, action: nil)
     let questBox = NSButton(checkboxWithTitle: "Quest mode", target: nil, action: nil)
     let ascendBox = NSButton(checkboxWithTitle: "Auto-ascend", target: nil, action: nil)
-    let rageBox = NSButton(checkboxWithTitle: "Rage mode", target: nil, action: nil)
     let emuBtn = NSButton()
     let playBtn = NSButton(), pauseBtn = NSButton(), restartBtn = NSButton()
 
@@ -224,12 +223,10 @@ final class PanelView: NSView {
         questBox.toolTip = "Finish quests across maps: every 15 minutes read the open quests and claim finished ones; stay on a map while its quest monsters still count, then take portals to maps the open quests need and jump over the rest. Off: portals are left alone"
         ascendBox.target = self; ascendBox.action = #selector(toggleAscend)
         ascendBox.toolTip = "Ascend by itself: every 10 minutes read the Ascension tab; once the Ascend card's CpS bonus reaches ascendAtPercent (isb.json, 100 by default), save the equipment levels, press Ascend and Yes, then rebuild (equipment in steps of 50, kept even, and Buy all available, every minute) until the newest item is back. Never buys Ascension Tree items"
-        rageBox.target = self; rageBox.action = #selector(toggleRage)
-        rageBox.toolTip = "Press the Rage button (top right) whenever it's charged (it recharges in about 10 minutes)"
         emuBtn.bezelStyle = .rounded; emuBtn.controlSize = .small; emuBtn.font = .systemFont(ofSize: 11)
         emuBtn.target = self; emuBtn.action = #selector(doEmulator)
         addSubview(emuBtn)
-        for b in [spamBox, buyBox, upgradeBox, questBox, ascendBox, rageBox] { b.font = .systemFont(ofSize: 12); addSubview(b) }
+        for b in [spamBox, buyBox, upgradeBox, questBox, ascendBox] { b.font = .systemFont(ofSize: 12); addSubview(b) }
 
         func mk(_ b: NSButton, _ t: String, _ tip: String, _ sel: Selector) {
             b.title = t; b.toolTip = tip; b.bezelStyle = .rounded
@@ -250,7 +247,6 @@ final class PanelView: NSView {
         y -= 18; detailLabel.frame = NSRect(x: pad, y: y, width: w - pad * 2, height: 16)
         let rowY = pad + bh + 8, half = (w - pad * 2) / 2
         ascendBox.frame = NSRect(x: pad, y: rowY + 66, width: half, height: 20)
-        rageBox.frame = NSRect(x: pad + half, y: rowY + 66, width: half, height: 20)
         questBox.frame = NSRect(x: pad, y: rowY + 44, width: half, height: 20)
         spamBox.frame = NSRect(x: pad + half, y: rowY + 44, width: half, height: 20)
         buyBox.frame = NSRect(x: pad, y: rowY + 22, width: half, height: 20)
@@ -303,7 +299,6 @@ final class PanelView: NSView {
     @objc func toggleBuy() { setConfig("buyEquipment", buyBox.state == .on); removeConfig("buy"); removeConfig("buyWeapons") }
     @objc func toggleUpgrade() { setConfig("buyUpgrades", upgradeBox.state == .on); removeConfig("buy"); removeConfig("buyWeapons") }
     @objc func toggleQuest() { setConfig("questMode", questBox.state == .on) }
-    @objc func toggleRage() { setConfig("rageMode", rageBox.state == .on) }
     @objc func toggleAscend() { setConfig("autoAscend", ascendBox.state == .on) }
 
     private func paint(_ c: NSColor, _ a: CGFloat = 0.10) { layer?.backgroundColor = c.withAlphaComponent(a).cgColor }
@@ -321,7 +316,6 @@ final class PanelView: NSView {
         upgradeBox.state = configBool("buyUpgrades", default: oldBuy == "upgrade") ? .on : .off
         questBox.state = configBool("questMode", default: false) ? .on : .off
         ascendBox.state = configBool("autoAscend", default: false) ? .on : .off
-        rageBox.state = configBool("rageMode", default: false) ? .on : .off
         let android = device == .android
         let emu = emuSeen
         emuBtn.title = emulatorStarting ? "Starting…" : emu ? "Close emulator" : "Open emulator"
