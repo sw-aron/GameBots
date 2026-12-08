@@ -182,7 +182,7 @@ struct Config {
     var rageOnlyOnBonus = true    // ...for now only while a souls multiplier has rageSoulsSeconds or more left, or at a MEGA HORDE (the user, 12-07); false: whenever charged
     var rageSoulsSeconds = 15.0
     var chestsBeforeSaver = 2     // Chest Hunt: the safe clicks spent on other chests before the Saver (two since the user's upgrade, 12-07)
-    var followCape = true         // equipment: the Cape first; with the Cape the newest item, the other items follow it in steps of 50, none past its level (the user, 12-03)
+    var followCape = true         // equipment: the Cape gets the Max buys once it's in the list (else the newest item)
     var questHold: [String] = []  // Android quest mode: no portal while an open quest names one of these monsters (the user, 12-03: cobras, scorpions)
     var claimQuests = true        // Android: press Claim Reward on finished quests (the shop's quests tab; the user's wish, 11-27)
     var shopMaxBuys = 10          // presses per round at most (the bottom item while its button stays green)
@@ -1114,7 +1114,12 @@ func popupClose(_ im: Img, _ g: Geo, _ cfg: Config) -> (Double, Double)? {
         }
     }
     guard rn >= 40 else { return nil }
-    return (Double(rx / rn - g.x) / Double(g.w), Double(ry / rn - g.y) / Double(g.h))
+    let fx = Double(rx / rn - g.x) / Double(g.w), fy = Double(ry / rn - g.y) / Double(g.h)
+    // (the Ascension/Minions menu's own red X, at 0.442, further left while it slides in (the user's menu closed
+    // as a popup, 10:15 12-07): in the dark castle, scenery and menu are as dark as a
+    // popup's dimming, and the bot waited on the user's open menu twice a second, 10:42 12-07. A real popup dims that X.)
+    if ANDROID != nil && fx < 0.475 && fy > 0.86 { return nil }
+    return (fx, fy)
 }
 
 /// The shop panel on the right (upgrades / weapons list, opened by a stray tap on the bag button):
@@ -3471,6 +3476,16 @@ func stripSig(_ im: Img, _ g: Geo) -> [UInt8] {
     } }
     return out
 }
+/// How much of the view around the slayer is a Bonus Stage tunnel's dark brown (70,34,48): 0.05-0.67 inside
+/// section 2's tunnels, 0.01 at most anywhere else (the films of 12-07).
+func caveShare(_ im: Img, _ g: Geo) -> Double {
+    var n = 0, c = 0
+    for y in stride(from: g.py(0.10), to: g.py(0.65), by: 8) { for x in stride(from: g.px(0.05), to: g.px(0.35), by: 8) {
+        let (r, gg, b) = im.rgb(x, y); n += 1
+        if abs(r - 70) < 14 && abs(gg - 34) < 14 && abs(b - 48) < 14 { c += 1 }
+    } }
+    return Double(c) / Double(max(n, 1))
+}
 final class StageTrack {
     let sigs: [UInt8]; let n: Int
     static let size = TRACK_W * TRACK_H * 3
@@ -3601,10 +3616,14 @@ final class StageTimeline {
     var follower: TrackFollower? = nil
     var secStart = Date(), plan: [(t: Double, hold: Double)] = [], fired: [Bool] = []
     var lastPos = -1, lastAdvanceAt = Date(), stallFrom = 0.0
-    var aligned = true, alignVotes = 0, alignAt = 0
+    // (pickStage: how many frames past the clock this kind may be. The no-pink kind can start 1.2 s along: at 14:21
+    // 12-07 it was taken for the pink one, whose course is the same ground 1.2 s on, and section 2 was lost)
+    var pickAhead = 6
+    var aligned = true, alignVotes = 0, alignAt = 0, alignFrom = 0, alignErrs: [Double] = []
     var clockErrs: [Double] = []   // how unlike the user's run the first section's start is at the same clock time (pickStage)
     var posLog: [(t: Double, pos: Double)] = [], errs: [Double] = [], offPath: [(pos: Double, d: Double)] = [], fireLog: [(i: Int, at: Double, byClock: Bool)] = [], backs: [Double] = []
     init?(path: String) {
+        if path.contains("/plain/") { pickAhead = 48 }
         guard let d = FileManager.default.contents(atPath: path), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let secs = j["sections"] as? [String: [[Double]]] else { return nil }
         for (k, v) in secs { sections[k] = v.map { ($0[0], $0[1]) } }
@@ -3750,7 +3769,7 @@ final class StageTimeline {
                 active = true; secStart = clock(); fired = Array(repeating: false, count: ps.count)
                 let ld = lead(sec)
                 plan = ps.enumerated().map { (i, p) in let ch = change(sec, i); return (p.0 + ch.0 + ld + cfg.bonusDelayMs / 1000, p.1 * ch.1) }
-                orbLock.lock(); orbLog = []; orbLock.unlock(); plumeLog = []; posLog = []; errs = []; clockErrs = []; alignVotes = 0; aligned = index == 1; offPath = []; fireLog = []; backs = []; lastPos = -1; lastAdvanceAt = clock(); stallFrom = 0
+                orbLock.lock(); orbLog = []; orbLock.unlock(); plumeLog = []; posLog = []; errs = []; clockErrs = []; alignVotes = 0; alignErrs = []; aligned = index == 1; offPath = []; fireLog = []; backs = []; lastPos = -1; lastAdvanceAt = clock(); stallFrom = 0
                 let changed = (0..<ps.count).filter { change(sec, $0) != (0, 1) }.count
                 if let tr = tracks[sec] {
                     follower = TrackFollower(tr); follower!.start(0)
@@ -3774,10 +3793,18 @@ final class StageTimeline {
         // 2.2 s before the place the user's did, or 1.5 s after it (the speed left from finishing the section before)
         if !aligned {
             let b = fol.tr.best(sig, 0, 120)
-            if b.err < 9.5 {
-                alignVotes = alignVotes > 0 && b.k >= alignAt && b.k - alignAt < 6 ? alignVotes + 1 : 1; alignAt = b.k
+            alignErrs.append(b.err)
+            // (the clouds behind can sit differently from the user's run: a right place then errs 7-11. At 10:33 12-07
+            // a limit of 9.5 found none of section 3, and it stood at the first wall with no presses. So a worse match
+            // counts too once the place moves forward steadily for 8 frames; a popup's scenery errs 23-65)
+            if b.err < 18 {
+                if alignVotes > 0 && b.k >= alignAt && b.k - alignAt < 6 { alignVotes += 1 } else { alignVotes = 1; alignFrom = b.k }
+                alignAt = b.k
             } else { alignVotes = 0 }
-            if alignVotes >= 3 {
+            let good = alignErrs.suffix(3).allSatisfy { $0 < 9.5 }
+            // (none by 2 s, with scenery that is the section's: the best place there is, rather than no presses)
+            let late = t > 2 && b.err < 18 && alignErrs.sorted()[alignErrs.count / 2] < 18
+            if (alignVotes >= 3 && good) || (alignVotes >= 8 && b.k - alignFrom >= 5) || late {
                 aligned = true; alignVotes = 0; fol.pos = b.k; fol.lastT = t; lastPos = b.k; lastAdvanceAt = now; stallFrom = Double(b.k) / TRACK_FPS
                 for i in plan.indices where plan[i].t < stallFrom - 0.1 { fired[i] = true }
                 msgs.append(String(format: "Bonus Stage: at %.2f s of the user's run %.2f s after the start", stallFrom, t))
@@ -3802,7 +3829,7 @@ final class StageTimeline {
                 }
             } else { alignVotes = 0 }
         }
-        if t >= 2.4 && t < PICK_AT { let k = Int(t * TRACK_FPS); clockErrs.append(fol.tr.best(sig, k - 6, k + 6).err) }
+        if t >= 2.4 && t < PICK_AT { let k = Int(t * TRACK_FPS); clockErrs.append(fol.tr.best(sig, k - 6, k + pickAhead).err) }
         var posT = Double(r.pos) / TRACK_FPS
         if r.back {
             backs.append(posT)
@@ -3959,7 +3986,8 @@ func pickStage(_ tls: [StageTimeline]) -> (done: Bool, pick: Int?, why: String) 
     let live = tls.indices.filter { tls[$0].active && tls[$0].follower != nil }
     guard let f = live.first, tls[f].clock().timeIntervalSince(tls[f].secStart) >= PICK_AT else { return (false, nil, "") }
     let med = live.map { i -> (Int, Double) in let e = tls[i].clockErrs.sorted(); return (i, e.isEmpty ? 999 : e[e.count / 2]) }
-    let best = med.min { $0.1 < $1.1 }!
+    // (the first, pink orbs, only when clearly better: all 10 stages filmed on 12-07 were the other kind)
+    let best = med.min { ($0.0 == 0 && tls.count > 1 ? $0.1 + 1 : $0.1) < ($1.0 == 0 && tls.count > 1 ? $1.1 + 1 : $1.1) }!
     let pick = best.1 < 12 ? best.0 : nil
     for i in tls.indices where i != pick { tls[i].drop() }
     return (true, pick, med.map { String(format: "%.1f", $0.1) }.joined(separator: " vs "))
@@ -4025,6 +4053,16 @@ func titleScreen(_ im: Img, _ g: Geo) -> Bool {
         let (r, gg, b) = im.rgb(x, y); k += 1; if r > 235 && gg > 140 && gg < 185 && b < 40 { n += 1 } } }
     return n * 10 > k * 6
 }
+/// The run's two top-left icons (blue, then orange): up in every run, also with the shop open over the bag button.
+func runIconShares(_ im: Img, _ g: Geo) -> (blue: Double, orange: Double) {
+    func share(_ x0: Double, _ x1: Double, _ ok: (Int, Int, Int) -> Bool) -> Double {
+        var n = 0, c = 0
+        for y in stride(from: g.py(0.058), to: g.py(0.135), by: 3) { for x in stride(from: g.px(x0), to: g.px(x1), by: 3) { let (r, gg, b) = im.rgb(x, y); n += 1; if ok(r, gg, b) { c += 1 } } }
+        return Double(c) / Double(max(n, 1))
+    }
+    return (share(0.053, 0.091) { $0 < 60 && $1 > 30 && $1 < 110 && $2 > 110 }, share(0.1, 0.139) { $0 > 215 && $1 > 130 && $1 < 195 && $2 < 110 })
+}
+func runIcons(_ im: Img, _ g: Geo) -> Bool { runIconShares(im, g).orange > 0.25 }   // (the blue one turns green at times)
 func isBonusStage(_ im: Img, _ g: Geo, _ cfg: Config) -> Bool {
     // (some maps have a pink sky too, e.g. Valley of Thanks; the Bonus Stage has no sprint button)
     if [(0.3, 0.18), (0.7, 0.25), (0.5, 0.35), (0.85, 0.15)].filter({ bonusPink(im.rgb(g.px($0.0), g.py($0.1))) }).count >= 3 && !sprintButtonVisible(im, g, cfg) { return true }
@@ -4569,15 +4607,14 @@ func shopRound(_ win: Win, _ cfg0: Config, force: Bool = false) -> String? {
             log("rebuild: \(b.name) back at level \(b.level): normal buying from now on")
         }
     } else if equipmentOK {
-        for _ in 0..<5 { swipe(win, g, imgW: im.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.02)); usleep(120_000) }
-        usleep(700_000)
+        if ANDROID != nil { shopListFling(win, cfg, end: true) } else { for _ in 0..<5 { swipe(win, g, imgW: im.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.02)); usleep(120_000) }
+        usleep(700_000) }
         // the multiplier on Max (the bar under the list: Buy | 1 | 10 | 50 | Max): one press then buys
         // as many as the coins allow (the user's call, 14:06); the game keeps the choice
         press(win, g, imgW: im.w, (0.946, 0.806 + BOTTOM_DY)); usleep(500_000)
         var bought = 0
         // the Cape leads once it's unlocked, newest item or not: a new item (Claw, 12-06 14:18) unlocked below it,
-        // took the Max buys and capped every other item at its Lv. 2. With a Cape in the list, its button gets the
-        // Max presses, and every other item (the newer ones too) follows it in steps of 50
+        // took the Max buys. With a Cape in the list, its button gets the Max presses
         let cape = cfg.followCape ? capeFirst(win, cfg, maxPresses: 3) : (level: nil, presses: 0, bottom: nil)
         if cape.level != nil { report += cape.presses > 0 ? " equipment: pressed the cape's Max buy \(cape.presses)×;" : " equipment: cape not affordable yet;" }
         for _ in 0..<(cape.level == nil ? 3 : 0) {
@@ -4589,24 +4626,8 @@ func shopRound(_ win: Win, _ cfg0: Config, force: Bool = false) -> String? {
             usleep(500_000)
         }
         if bought > 0 { report += " equipment: pressed the bottom item's Max buy \(bought)×;" }
-        // the Cape first, everything else follows (the user, 12-03): the coins left after the newest item's Max
-        // buys go to the other items, evenly in steps of 50, none past the newest item's level. The newest item
-        // is the Cape once it's unlocked (after an ascension it isn't yet: then the newest item leads)
-        if cfg.followCape, let capeLv = cape.level, let im2 = fullShot(win) {
-            press(win, findGeo(im2), imgW: im2.w, MULT_50); usleep(500_000)
-            let rest = evenFiftyPass(win, cfg, cap: capeLv, maxPresses: cfg.shopMaxBuys)
-            if let im3 = fullShot(win) { press(win, findGeo(im3), imgW: im3.w, MULT_MAX); usleep(300_000) }
-            report += " following the cape at Lv. \(capeLv) in steps of 50: " + (rest.isEmpty ? "nothing affordable below it" : rest.joined(separator: ", ")) + ";"
-        } else if cfg.followCape, let im2 = fullShot(win) {
-            let bt = bottomEquipmentText(im2)
-            let lead = bt.lowercased().filter { $0.isLetter || $0 == " " }.split(separator: " ").filter { $0 != "lv" }.joined(separator: " ")
-            if let r = bt.range(of: #"[0-9]+"#, options: .regularExpression), let leadLv = Int(bt[r]) {
-                press(win, findGeo(im2), imgW: im2.w, MULT_50); usleep(500_000)
-                let rest = evenFiftyPass(win, cfg, cap: leadLv, maxPresses: cfg.shopMaxBuys)
-                if let im3 = fullShot(win) { press(win, findGeo(im3), imgW: im3.w, MULT_MAX); usleep(300_000) }
-                report += " following the \(isCape(lead) ? "cape" : "newest item, \(lead) (no cape yet),") at Lv. \(leadLv) in steps of 50: " + (rest.isEmpty ? "nothing affordable below it" : rest.joined(separator: ", ")) + ";"
-            } else { report += " following: the newest item's level unread (\"\(bt)\");"; snapEvent(im2, "shop-bottom-unread") }
-        }
+        // (no pass over the other items on 50x any more: the slow scroll bought nothing, removed at the user's
+        // request 12-07. Only the rebuild after an auto-ascension still makes it.)
     }
     if cfg.buyUpgrades, let s = shot() {
         (im, g) = s
@@ -4617,7 +4638,7 @@ func shopRound(_ win: Win, _ cfg0: Config, force: Bool = false) -> String? {
         report += " upgrades: pressed Buy all available"
     }
     if let s = shot(), shopPanelClose(s.0, s.1) != nil { press(win, s.1, imgW: s.0.w, cfg.shopClose); usleep(400_000) }
-    return report
+    return report + String(format: " (%.0f s)", Date().timeIntervalSince(lastShop))
 }
 
 /// The Mac stays awake (lid closed too) only while the bot runs and isn't paused: lidawake.sh, next to the code,
@@ -4783,14 +4804,31 @@ func openEquipmentTab(_ win: Win, _ cfg: Config) -> Img? {
     guard let hi = fullShot(win), shopListShowing(hi, findGeo(hi)) else { return nil }
     return hi
 }
+/// The shop list's white scrollbar thumb (x 0.982) reaches the list's bottom / top end.
+func shopThumbAt(_ im: Img, _ g: Geo, end: Bool, _ cfg: Config) -> Bool {
+    let ys = end ? [0.008, 0.016, 0.024].map { cfg.shopListY1 - $0 } : [0.185, 0.195, 0.205]
+    return ys.filter { y in let (r, gg, b) = im.rgb(g.px(0.9825), g.py(y)); return min(r, gg, b) > 240 }.count >= 2
+}
+/// Flicks the shop list to its end (or its top), and stops as soon as its scrollbar is there (the user, 12-07: "i bet
+/// we can scroll much faster": it was 11 fixed 250 ms swipes a round, the list at its end after the first few).
+func shopListFling(_ win: Win, _ cfg: Config, end: Bool) {
+    let lo = (0.80, cfg.shopListY1 - 0.05), hi = (0.80, cfg.shopListY0 + 0.05)
+    for _ in 0..<8 {
+        guard let im = fullShot(win) else { return }
+        if shopThumbAt(im, findGeo(im), end: end, cfg) { break }
+        swipe(win, findGeo(im), imgW: im.w, from: end ? lo : hi, to: end ? hi : lo, ms: 70); usleep(150_000)
+    }
+    usleep(300_000)   // (its bounce)
+}
 func shopListToTop(_ win: Win, _ cfg: Config, _ im: Img) {
+    if ANDROID != nil { shopListFling(win, cfg, end: false); return }
     let g = findGeo(im)
     for _ in 0..<8 { swipe(win, g, imgW: im.w, from: (0.80, cfg.shopListY0 + 0.05), to: (0.80, cfg.shopListY1 - 0.02)); usleep(120_000) }
     usleep(600_000)
 }
 func shopListPageDown(_ win: Win, _ cfg: Config, _ im: Img) {
     // (about two rows a page, so pages overlap: a longer swipe skipped items, 12-05)
-    swipe(win, findGeo(im), imgW: im.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.30), ms: 800); usleep(900_000)
+    swipe(win, findGeo(im), imgW: im.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.30), ms: 800); usleep(400_000)
 }
 /// Every equipment item and its level, read page by page from the top of the list (the shop open on Equipment).
 func readAllEquipment(_ win: Win, _ cfg: Config) -> [(name: String, level: Int)] {
@@ -4931,8 +4969,10 @@ func evenFiftyPass(_ win: Win, _ cfg: Config, cap: Int?, maxPresses: Int) -> [St
 /// Returns the Cape's level (nil: no Cape in the list yet), the presses, and the bottom row.
 func capeFirst(_ win: Win, _ cfg: Config, maxPresses: Int) -> (level: Int?, presses: Int, bottom: (name: String, level: Int)?) {
     guard let im0 = fullShot(win) else { return (nil, 0, nil) }
-    for _ in 0..<6 { swipe(win, findGeo(im0), imgW: im0.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.02)); usleep(120_000) }
-    usleep(700_000)
+    if ANDROID != nil { shopListFling(win, cfg, end: true) } else {
+        for _ in 0..<6 { swipe(win, findGeo(im0), imgW: im0.w, from: (0.80, cfg.shopListY1 - 0.05), to: (0.80, cfg.shopListY0 + 0.02)); usleep(120_000) }
+        usleep(700_000)
+    }
     var level: Int? = nil, presses = 0, bottom: (name: String, level: Int)? = nil
     for _ in 0...maxPresses {
         guard let im = fullShot(win) else { break }
@@ -5487,6 +5527,7 @@ func run() {
     let stageTimelines: [(name: String, tl: StageTimeline)] = [("pink orbs", timeline), ("no pink orbs", StageTimeline(path: "\(ROOT)/maps/plain/bonus.timeline.json"))].compactMap { e in e.1.map { (e.0, $0) } }
     var stagePick: Int? = nil
     var popupSince: Date? = nil, popupYours = false, userPanelAt = Date.distantPast
+    var rewardSig: [UInt8] = [], rewardMovedAt = Date.distantPast, rewardCaveAt = Date.distantPast, rewardRestUntil = Date.distantPast, rewardHops = 0, rewardLastAt = Date.distantPast
     var rewardBoxSeen = Date.distantPast, rewardBoxSince = Date.distantPast, rewardJumpAt = Date.distantPast, rewardJumps = 0
     func resetStages() { stagePick = nil; for e in stageTimelines { e.tl.reset().forEach { log((stageTimelines.count > 1 ? "[\(e.name)] " : "") + $0) } } }
     // the old map player is only a fallback for sections without a track of the user's run: with tracks
@@ -5652,9 +5693,11 @@ func run() {
             if (Date().timeIntervalSince(bonusSliderAt) > 20 && (runBackSince.map { Date().timeIntervalSince($0) > 5 } ?? false))
                 || quiet || Date().timeIntervalSince(bonusSliderAt) > 240 { inStage = false; log("Bonus Stage: over (stage mode off)"); resetStages() }
         }
+        // (nor with the shop's bag button or the top-left menu icons up, which no stage has: in Mystic Valley, pink sky, Rage hides the sprint button,
+        // and the bot played a Bonus Stage's rewards for 10 s, boxes ignored, 14:51 12-07)
         // (a popup during a stage, e.g. "Second Wind" when a section's time runs out, goes to the popup
         // code below instead of being played through)
-        let bonusNow = TOUCH && (inStage || (isBonusStage(im, geo, cfg) && (ANDROID == nil || !sprintSeen) && !leftBar)) && popupClose(im, geo, cfg) == nil
+        let bonusNow = TOUCH && (inStage || (isBonusStage(im, geo, cfg) && (ANDROID == nil || (!sprintSeen && !bagVisible(im, geo, cfg) && !runIcons(im, geo) && !userPanelOpen)) && !leftBar)) && popupClose(im, geo, cfg) == nil
         bonusFrames = bonusNow ? bonusFrames + 1 : 0
         wantFps = bonusFrames >= 5 || Date().timeIntervalSince(lastBonusT) < 3 || Date().timeIntervalSince(bonusSliderAt) < 15 ? 30 : 15
         if bonusNow && ANDROID != nil && bonusFrames < 5 && Date().timeIntervalSince(lastBonusT) > 2 { usleep(10_000); continue }   // (a frame or two of pink sky without the sprint button isn't one)
@@ -5671,13 +5714,14 @@ func run() {
                 }
                 noButtonFrames = 0; lastBonusT = Date()
                 // the timeline first: a section with recorded presses plays them by the clock
+                let rewards = inStage && counterSeenAt > bonusSliderAt && Date().timeIntervalSince(counterSeenAt) > 1
                 var stageActive = false
                 let picking = stagePick == nil && stageTimelines.count > 1
                 for (k, e) in stageTimelines.enumerated() where stagePick == nil || stagePick == k {
                     let gg = geo, iw = im.w, tl = e.tl
                     for m in tl.step(im, geo, at: .now(), cfg: cfg, press: { h in if !picking { tap(w, cfg, gg, imgW: iw, holdMs: h) } }) { log((stageTimelines.count > 1 ? "[\(e.name)] " : "") + m) }
                     if tl.active {
-                        if !stageActive { setState("Bonus Stage: playing section \(tl.index) from the timeline") }; stageActive = true
+                        if !stageActive && !rewards { setState("Bonus Stage: playing section \(tl.index) from the timeline") }; stageActive = true
                     }
                 }
                 if stagePick == nil {
@@ -5686,7 +5730,6 @@ func run() {
                 }
                 // (a section's timeline stays active until the next one starts: without its counter for 1 s it's the
                 // rewards, where the bot stood idle through the goblins and the box, 10:01 12-07)
-                let rewards = counterSeenAt > bonusSliderAt && Date().timeIntervalSince(counterSeenAt) > 1
                 if stageActive && !rewards { continue }
                 // Between sections (a section has run, its orb counter gone 0.5 s: the "Section Completed"
                 // rewards, coins and enemies streaming in, then the countdown) bow spam for the souls (the
@@ -5704,6 +5747,31 @@ func run() {
                             rewardJumpAt = nowD; rewardJumps += 1
                             log("Bonus Stage: rewards: max jump \(rewardJumps) at the box"); tap(w, cfg, geo, imgW: im.w, holdMs: 300)
                         }
+                        continue
+                    }
+                    // is it moving? (the scenery right of the slayer against the last time it changed)
+                    let rs = trackSig(im, geo)
+                    if nowD.timeIntervalSince(rewardLastAt) > 1 { rewardSig = []; rewardHops = 0; rewardRestUntil = .distantPast; rewardCaveAt = .distantPast }
+                    rewardLastAt = nowD
+                    let moved = rewardSig.isEmpty || Double(zip(rs, rewardSig).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(rs.count) > 2.5
+                    if moved { rewardSig = rs; rewardMovedAt = nowD }
+                    let still = nowD.timeIntervalSince(rewardMovedAt)
+                    // still in section 2's tunnel (the orbs were done before its end): no bow spam, which hopped it
+                    // into the hanging rock for good (12:20 12-07). It falls and runs on by itself; one jump where a
+                    // step stops it.
+                    if caveShare(im, geo) > 0.05 { rewardCaveAt = nowD }
+                    if nowD.timeIntervalSince(rewardCaveAt) < 0.5 {
+                        setState("Bonus Stage: rewards, running out of the tunnel first")
+                        if still > 0.5 && nowD.timeIntervalSince(rewardJumpAt) > 1.2 {
+                            let h = [100.0, 160, 80, 260][rewardHops % 4]; rewardHops += 1; rewardJumpAt = nowD
+                            log(String(format: "Bonus Stage: rewards: stopped in the tunnel: a %.0f ms jump", h)); tap(w, cfg, geo, imgW: im.w, holdMs: h)
+                        }
+                        continue
+                    }
+                    // (stopped anywhere else: let it fall and run for a moment, then spam on)
+                    if nowD < rewardRestUntil { continue }
+                    if still > 1.5 {
+                        log("Bonus Stage: rewards: not moving: no taps for 1.2 s"); rewardRestUntil = nowD.addingTimeInterval(1.2); rewardMovedAt = nowD.addingTimeInterval(1.2)
                         continue
                     }
                     setState("Bonus Stage: rewards, bow spam")
@@ -5961,7 +6029,10 @@ func run() {
         // a normal run: the sprint button, or (Android) the shop's bag button: after an ascension Sprint is unbought and
         // the button is gone, and the shop rounds that rebuild waited for it (10:37-10:45, 12-05)
         let inRun = sprintButtonVisible(im, geo, cfg) || (ANDROID != nil && bagVisible(im, geo, cfg))
-        if (d.spam || !d.jump) && !d.sprint && !d.purple && Date() >= tapBusyUntil, !userPanelOpen, !TOUCH || inRun, let r = shopRound(w, cfg) { log(r); continue }
+        // (nor with a box in sight or one jumped at in the last 2 s: its menus cover the slayer for 6-10 s, the user 12-07)
+        if ANDROID != nil, !userPanelOpen, findBoxes(im, geo, x0: geo.px(0.05), y0: geo.py(0.06), y1: geo.py(cfg.floorY - 0.09)).contains(where: { $0.kind == .box }) { lastBoxInSight = Date() }
+        let freeForRound = (d.spam || !d.jump) && !d.sprint && !d.purple && Date() >= tapBusyUntil && (ANDROID == nil || Date().timeIntervalSince(lastBoxInSight) > 2)
+        if freeForRound, !userPanelOpen, !TOUCH || inRun, let r = shopRound(w, cfg) { log(r); continue }
         // Rage: the button when charged, in a normal run with no menu up; for now only for a souls multiplier or a mega horde
         if ANDROID != nil && cfg.rageMode && !userPanelOpen && Date().timeIntervalSince(lastRageTap) > 20 && rageReady(im, geo) && inRun && !panelOpen(im, geo, cfg) && !ascensionPanelOpen(im) {
             if cfg.rageOnlyOnBonus { rageWatch.look(im) }
@@ -5969,15 +6040,15 @@ func run() {
                 lastRageTap = Date(); press(w, geo, imgW: im.w, RAGE_BUTTON); log("rage: pressed the Rage button (\(why))"); snapEvent(im, "rage")
             }
         }
-        if (d.spam || !d.jump) && !d.sprint && !d.purple && Date() >= tapBusyUntil, !userPanelOpen, inRun, let r = ascendRound(w, cfg) { log(r); continue }
-        if (d.spam || !d.jump) && !d.sprint && !d.purple && Date() >= tapBusyUntil, !userPanelOpen, inRun, let r = minionRound(w, cfg) { log(r); continue }
-        if (d.spam || !d.jump) && !d.sprint && !d.purple && Date() >= tapBusyUntil, !userPanelOpen, inRun, let r = questRound(w, cfg) { log(r); continue }   // (only in a normal run: not in a Bonus Stage or the rooms)
+        if freeForRound, !userPanelOpen, inRun, let r = ascendRound(w, cfg) { log(r); continue }
+        if freeForRound, !userPanelOpen, inRun, let r = minionRound(w, cfg) { log(r); continue }
+        if freeForRound, !userPanelOpen, inRun, let r = questRound(w, cfg) { log(r); continue }   // (only in a normal run: not in a Bonus Stage or the rooms)
         if d.sprint && !userLeftPanel { tap(w, cfg, d.geo, imgW: im.w, holdMs: 40, at: (cfg.sprintX, cfg.sprintY)) }
         if let h = d.holdMs { tap(w, cfg, d.geo, imgW: im.w, holdMs: h) }
         else if d.spam { spamTaps(w, cfg, d.geo, imgW: im.w, sprintFirst: cfg.spamOnly && cfg.sprint && IPAD && cfg.spamTaps > 1 && sprintNext); sprintNext = false }
     }
 }
-var lastWhy = ""
+var lastWhy = "", lastBoxInSight = Date.distantPast
 
 // Portals (Android): the purple square under the soul count (top right) is the portal button; once its
 // cooldown is over it shows a swirl and no timer. A tap spawns a vortex on the track (~0.4 s later, at the
@@ -6270,6 +6341,8 @@ case "questread" where args.count > 2:   // isb questread <png…>  — the ques
     }
 case "ascendcheck":   // isb ascendcheck  — read the Ascension tab and snapshot the progress, never ascending (a dry run)
     if let w = findWindow() { var c = Config(path: CONFIG); c.ascendAtPercent = 0; print(ascendRound(w, c, force: true, dryRun: true) ?? "didn't run") }
+case "runicons" where args.count > 2:   // isb runicons <png…>  — the run's top-left icons seen?
+    for f in args[2...] { if let im = loadPNG(f) { let g = findGeo(im), s = runIconShares(im, g); print((f as NSString).lastPathComponent, runIcons(im, g) ? "RUN" : "-", String(format: "blue %.2f orange %.2f", s.blue, s.orange)) } }
 case "bag" where args.count > 2:   // isb bag <png…>  — the shop's bag button seen? (a run, not the rooms)
     for f in args[2...] { if let im = loadPNG(f) { let c = Config(path: CONFIG), g = findGeo(im), sh = bagShares(im, g, c); print((f as NSString).lastPathComponent, bagVisible(im, g, c) ? "BAG" : "-", String(format: "grey %.2f tan %.2f", sh.grey, sh.tan)) } }
 case "ragecues" where args.count > 2:   // isb ragecues <png…>  — the souls multiplier's seconds and the mega horde banner
